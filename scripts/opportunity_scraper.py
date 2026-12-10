@@ -77,7 +77,7 @@ def scrape_wuzzuf_jobs(query="medical", category="Job"):
                 full_link = link if link.startswith('http') else f"https://wuzzuf.net{link}"
                 
                 # Check for freshness (today, hours, days ago, or this month)
-                is_fresh = any(x in date_posted.lower() for x in ["now", "hour", "today", "minute", "day", "days", "2026-10", "oct"])
+                is_fresh = any(x in date_posted.lower() for x in ["now", "hour", "today", "minute", "day", "days", datetime.now().strftime("%Y-%m"), datetime.now().strftime("%b").lower()])
                 
                 jobs.append({
                     'title': f"[{category}] {title}", 
@@ -125,7 +125,7 @@ def scrape_reliefweb_jobs(query="health", category="Job"):
                         location = f"{location} (Remote)" if location != "N/A" else "Remote"
                     date_posted = date_elem.text.strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
 
-                    is_fresh = any(x in date_posted.lower() for x in ["oct", "2026", "now", "today", "hour", "day"])
+                    is_fresh = any(x in date_posted.lower() for x in [datetime.now().strftime("%b").lower(), str(datetime.now().year), "now", "today", "hour", "day"])
 
                     jobs.append({
                         'title': f"[{category}] {title}", 

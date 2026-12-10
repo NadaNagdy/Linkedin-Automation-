@@ -9,7 +9,9 @@ app = Flask(__name__)
 # --- Configuration (Defaults from config.js) ---
 CLIENT_ID = os.getenv("LINKEDIN_CLIENT_ID", "77n8awe98j70ci")
 REDIRECT_URI = "http://localhost:5500/callback.html" 
-SCOPE = "openid profile email w_member_social r_organization_social w_organization_social"
+# Organization scopes need LinkedIn approval; asking for them without it fails the whole login.
+# To post as a company page, set LINKEDIN_SCOPE and add w_organization_social.
+SCOPE = os.getenv("LINKEDIN_SCOPE", "openid profile w_member_social")
 
 # Global variable to store Client Secret
 CLIENT_SECRET = None
@@ -46,6 +48,11 @@ def callback():
             print(f"\n🎉 SUCCESS! Access Token: {access_token}")
             print(f"Expires in: {expires_in} seconds.")
             
+            me = requests.get("https://api.linkedin.com/v2/userinfo",
+                              headers={"Authorization": f"Bearer {access_token}"}, timeout=30)
+            if me.status_code == 200:
+                print(f"LINKEDIN_PERSON_URN = {me.json().get('sub')}")
+
             return f"""
             <h1>Authentication Successful!</h1>
             <p>Your Access Token has been printed to the console.</p>

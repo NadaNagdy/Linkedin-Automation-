@@ -3,3 +3,4 @@ beautifulsoup4
 openai
 flask
 python-dotenv
+lxml

@@ -251,12 +251,18 @@ def main():
                 post_content = f"🎓 **Global Insights / رؤى عالمية**\n\n{ai_text}\n\n{hashtags}"
             
         except Exception as e:
-            print(f"❌ OpenAI Error: {e}")
-            print("⚠️ Skipping LinkedIn post to avoid publishing incomplete content.")
-            return
+            print(f"::error::OpenAI Error: {e}")
+            sys.exit(1)
     else:
-        print("⚠️ OPENAI_API_KEY not found. Skipping AI generation.")
-        post_content = f"📌 **Topic of the Day**\n\n{article_title}\n\n#TechNews"
+        print("::error::OPENAI_API_KEY is missing. Nothing was posted.")
+        sys.exit(1)
+
+    # LinkedIn shows Markdown asterisks literally and rejects posts over 3000 characters
+    post_content = post_content.replace("**", "")
+    if len(post_content) > 3000:
+        tags = "\n\n" + hashtags
+        body = post_content[:-len(tags)] if post_content.endswith(tags) else post_content
+        post_content = body[:2999 - len(tags)].rstrip() + "…" + tags
 
     print("\n📝 Generated Post Content:")
     print(post_content)
@@ -288,7 +294,10 @@ def main():
             elif is_pubmed or 'pubmed' in article_url.lower():
                  comment_text = f"📄 رابط البحث الكامل / Read Full Paper: {article_url}"
             
-            post_comment(post_id, comment_text, final_author)
+            comment = post_comment(post_id, comment_text, final_author)
+            if comment is None or comment.status_code not in (200, 201):
+                detail = f"{comment.status_code} {comment.text}" if comment is not None else "no response"
+                print(f"::warning::Post published but the link comment failed ({detail}). Add it manually: {article_url}")
             
         # Save to history
         posted_urls.append(article_url or article_title)
@@ -298,15 +307,21 @@ def main():
             
     else:
         print("❌ Failed to post.")
-        if response is not None:
-            print(f"Status Code: {response.status_code}")
-            print(f"Response: {response.text}")
-        # Exit with code 1 only if LinkedIn token is clearly invalid (401)
-        if response is not None and response.status_code == 401:
-            print("🔑 Token is expired or invalid. Please regenerate your LinkedIn token.")
-            sys.exit(1)
-        # For other errors (duplicate post, etc.) don't crash the workflow
-        sys.exit(0)
+        if response is None:
+            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN / LINKEDIN_PERSON_URN secrets.")
+        else:
+            print(f"::error::LinkedIn returned {response.status_code}: {response.text}")
+            if response.status_code == 401:
+                print("::error::Token expired or revoked. Run scripts/generate_token.py and update the LINKEDIN_TOKEN secret.")
+            elif response.status_code == 403:
+                print("::error::Token has no permission for this author. It needs w_member_social (personal profile).")
+            elif response.status_code == 422 and "duplicate" in response.text.lower():
+                # Already on LinkedIn: remember it so it is not picked again
+                posted_urls.append(article_url or article_title)
+                with open(history_file, "w") as hf:
+                    json.dump(posted_urls, hf)
+                return
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()
