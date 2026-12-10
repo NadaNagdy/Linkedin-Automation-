@@ -1,0 +1,229 @@
+diff --git a/.github/workflows/conference_post.yml b/.github/workflows/conference_post.yml
+index db4046c..c2f1738 100644
+--- a/.github/workflows/conference_post.yml
++++ b/.github/workflows/conference_post.yml
+@@ -34,8 +34,7 @@ jobs:
+         env:
+           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+-          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+-          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
++          LINKEDIN_ORG_URN: urn:li:organization:111716442
+         run: |
+           echo "Running conference post..."
+           python run_bot.py --type=conference
+diff --git a/.github/workflows/opportunity_post.yml b/.github/workflows/opportunity_post.yml
+index bf82d02..43e6539 100644
+--- a/.github/workflows/opportunity_post.yml
++++ b/.github/workflows/opportunity_post.yml
+@@ -34,8 +34,7 @@ jobs:
+         env:
+           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+-          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+-          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
++          LINKEDIN_ORG_URN: urn:li:organization:111716442
+         run: |
+           echo "Running opportunity post..."
+           python run_bot.py --type=opportunity
+diff --git a/.github/workflows/research_post.yml b/.github/workflows/research_post.yml
+index e1760f1..9fef8a5 100644
+--- a/.github/workflows/research_post.yml
++++ b/.github/workflows/research_post.yml
+@@ -34,8 +34,7 @@ jobs:
+         env:
+           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+-          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+-          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
++          LINKEDIN_ORG_URN: urn:li:organization:111716442
+         run: |
+           echo "Running research post..."
+           python run_bot.py --type=research
+diff --git a/.github/workflows/tool_post.yml b/.github/workflows/tool_post.yml
+index 4b45356..6b51386 100644
+--- a/.github/workflows/tool_post.yml
++++ b/.github/workflows/tool_post.yml
+@@ -34,8 +34,7 @@ jobs:
+         env:
+           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+           LINKEDIN_TOKEN: ${{ secrets.LINKEDIN_TOKEN }}
+-          LINKEDIN_PERSON_URN: ${{ secrets.LINKEDIN_PERSON_URN }}
+-          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
++          LINKEDIN_ORG_URN: urn:li:organization:111716442
+         run: |
+           echo "Running tool post..."
+           python run_bot.py --type=tool
+diff --git a/config.json b/config.json
+index 874c655..c53d0ad 100644
+--- a/config.json
++++ b/config.json
+@@ -35,8 +35,7 @@
+             "#Scholarships",
+             "#Internships",
+             "#تمريض"
+-        ],
+-        "author_urn_env_key": "LINKEDIN_AUTHOR_URN"
++        ]
+     },
+     "research_tools": [
+         {
+diff --git a/env.example b/env.example
+index ca79f7d..67904a0 100644
+--- a/env.example
++++ b/env.example
+@@ -1,2 +1,2 @@
+ LINKEDIN_TOKEN=your_access_token_here
+-LINKEDIN_PERSON_URN=your_person_urn_here
++LINKEDIN_ORG_URN=urn:li:organization:111716442
+diff --git a/run_bot.py b/run_bot.py
+index 94ebef5..4c9a9e5 100644
+--- a/run_bot.py
++++ b/run_bot.py
+@@ -269,12 +269,9 @@ def main():
+     print("-" * 30)
+ 
+     # 4. Post to LinkedIn
+-    author_key = posting_config.get("author_urn_env_key", "LINKEDIN_AUTHOR_URN")
+-    target_urn = os.getenv(author_key)
++    print("🚀 Posting to LinkedIn company page...")
+     
+-    print(f"🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
+-    
+-    response, final_author = post_to_linkedin(post_content, author_urn=target_urn)
++    response, final_author = post_to_linkedin(post_content)
+     
+     if response and response.status_code == 201:
+         print("✅ Successfully posted to LinkedIn!")
+@@ -308,13 +305,13 @@ def main():
+     else:
+         print("❌ Failed to post.")
+         if response is None:
+-            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN / LINKEDIN_PERSON_URN secrets.")
++            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN secret and LINKEDIN_ORG_URN.")
+         else:
+             print(f"::error::LinkedIn returned {response.status_code}: {response.text}")
+             if response.status_code == 401:
+                 print("::error::Token expired or revoked. Run scripts/generate_token.py and update the LINKEDIN_TOKEN secret.")
+             elif response.status_code == 403:
+-                print("::error::Token has no permission for this author. It needs w_member_social (personal profile).")
++                print("::error::Token cannot post to the page. It needs w_organization_social, and its owner must be a page admin.")
+             elif response.status_code == 422 and "duplicate" in response.text.lower():
+                 # Already on LinkedIn: remember it so it is not picked again
+                 posted_urls.append(article_url or article_title)
+diff --git a/scripts/generate_token.py b/scripts/generate_token.py
+index 1363087..7fd1472 100644
+--- a/scripts/generate_token.py
++++ b/scripts/generate_token.py
+@@ -7,11 +7,10 @@ import urllib.parse
+ app = Flask(__name__)
+ 
+ # --- Configuration (Defaults from config.js) ---
+-CLIENT_ID = os.getenv("LINKEDIN_CLIENT_ID", "77n8awe98j70ci")
++CLIENT_ID = os.getenv("LINKEDIN_CLIENT_ID", "")
+ REDIRECT_URI = "http://localhost:5500/callback.html" 
+-# Organization scopes need LinkedIn approval; asking for them without it fails the whole login.
+-# To post as a company page, set LINKEDIN_SCOPE and add w_organization_social.
+-SCOPE = os.getenv("LINKEDIN_SCOPE", "openid profile w_member_social")
++# Page posting only. Use a separate app whose only product is Community Management API.
++SCOPE = os.getenv("LINKEDIN_SCOPE", "w_organization_social r_organization_social")
+ 
+ # Global variable to store Client Secret
+ CLIENT_SECRET = None
+@@ -48,11 +47,6 @@ def callback():
+             print(f"\n🎉 SUCCESS! Access Token: {access_token}")
+             print(f"Expires in: {expires_in} seconds.")
+             
+-            me = requests.get("https://api.linkedin.com/v2/userinfo",
+-                              headers={"Authorization": f"Bearer {access_token}"}, timeout=30)
+-            if me.status_code == 200:
+-                print(f"LINKEDIN_PERSON_URN = {me.json().get('sub')}")
+-
+             return f"""
+             <h1>Authentication Successful!</h1>
+             <p>Your Access Token has been printed to the console.</p>
+@@ -71,7 +65,7 @@ def main():
+     global CLIENT_SECRET, CLIENT_ID
+     print("\n--- LinkedIn Token Generator ---")
+     
+-    client_id_input = input(f"Enter your LinkedIn Client ID (press Enter to keep default '{CLIENT_ID}'): ").strip()
++    client_id_input = input("Enter the Client ID of your Community Management app: ").strip()
+     if client_id_input:
+         CLIENT_ID = client_id_input
+     
+diff --git a/scripts/linkedin_poster.py b/scripts/linkedin_poster.py
+index 9e972fa..ba26a50 100644
+--- a/scripts/linkedin_poster.py
++++ b/scripts/linkedin_poster.py
+@@ -1,38 +1,28 @@
+ import requests
+ import os
++import re
+ from dotenv import load_dotenv
+ 
+ load_dotenv(override=True)
+ 
+-def post_to_linkedin(content, author_urn=None):
+-    access_token = os.getenv("LINKEDIN_TOKEN")
+-    if access_token: access_token = access_token.strip()
+-    default_person_urn = os.getenv("LINKEDIN_PERSON_URN")
+-    if default_person_urn: default_person_urn = default_person_urn.strip()
+-    
++# Posts go to this company page only, never to a personal profile
++PAGE_URN = "urn:li:organization:111716442"
++
++def get_page_urn():
++    urn = (os.getenv("LINKEDIN_ORG_URN") or "").strip() or PAGE_URN
++    if urn.isdigit():
++        urn = f"urn:li:organization:{urn}"
++    return urn if re.fullmatch(r"urn:li:organization:\d+", urn) else None
++
++def post_to_linkedin(content):
++    access_token = (os.getenv("LINKEDIN_TOKEN") or "").strip()
+     if not access_token:
+         print("❌ نقص في البيانات: LINKEDIN_TOKEN غير موجود")
+         return None, None
+ 
+-    print(f"🔑 Token in poster: {len(access_token)} chars")
+-
+-    # Determine the author URN
+-    if author_urn:
+-        author_urn = author_urn.strip()
+-        # If the user provided a full URN (e.g. urn:li:organization:123), use it.
+-        # If they provided just an ID, we might need to know if it's person or organization.
+-        # For simplicity, let's assume if it doesn't start with 'urn:', we default to person? 
+-        # No, better to force full URN or handle logic outside. 
+-        # But to be safe for existing calls:
+-        if not author_urn.startswith("urn:"):
+-             # Fallback or assume person? Let's check if it's the person URN from env
+-             final_author = f"urn:li:person:{author_urn}"
+-        else:
+-             final_author = author_urn
+-    elif default_person_urn:
+-        final_author = f"urn:li:person:{default_person_urn}"
+-    else:
+-        print("❌ نقص في البيانات: LINKEDIN_PERSON_URN أو author_urn غير موجود")
++    final_author = get_page_urn()
++    if not final_author:
++        print("❌ LINKEDIN_ORG_URN لازم يكون urn:li:organization:ID. لم يتم النشر.")
+         return None, None
+ 
+     print(f"🚀 Author URN: {final_author}")
+diff --git a/scripts/post_weekly_summary.py b/scripts/post_weekly_summary.py
+index bf159e4..4772460 100644
+--- a/scripts/post_weekly_summary.py
++++ b/scripts/post_weekly_summary.py
+@@ -79,11 +79,9 @@ Do not add other bracketed titles.
+     print("=" * 60)
+     
+     # Post to LinkedIn
+-    author_key = "LINKEDIN_AUTHOR_URN"
+-    target_urn = os.getenv(author_key)
+-    print(f"\n🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
++    print("\n🚀 Posting to LinkedIn company page...")
+     
+-    response, final_author = post_to_linkedin(full_post_content, author_urn=target_urn)
++    response, final_author = post_to_linkedin(full_post_content)
+     
+     if response and response.status_code == 201:
+         post_id = response.json().get('id')
