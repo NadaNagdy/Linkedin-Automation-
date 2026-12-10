@@ -269,12 +269,9 @@ def main():
     print("-" * 30)
 
     # 4. Post to LinkedIn
-    author_key = posting_config.get("author_urn_env_key", "LINKEDIN_AUTHOR_URN")
-    target_urn = os.getenv(author_key)
+    print("🚀 Posting to LinkedIn company page...")
     
-    print(f"🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
-    
-    response, final_author = post_to_linkedin(post_content, author_urn=target_urn)
+    response, final_author = post_to_linkedin(post_content)
     
     if response and response.status_code == 201:
         print("✅ Successfully posted to LinkedIn!")
@@ -308,13 +305,13 @@ def main():
     else:
         print("❌ Failed to post.")
         if response is None:
-            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN / LINKEDIN_PERSON_URN secrets.")
+            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN secret and LINKEDIN_ORG_URN.")
         else:
             print(f"::error::LinkedIn returned {response.status_code}: {response.text}")
             if response.status_code == 401:
                 print("::error::Token expired or revoked. Run scripts/generate_token.py and update the LINKEDIN_TOKEN secret.")
             elif response.status_code == 403:
-                print("::error::Token has no permission for this author. It needs w_member_social (personal profile).")
+                print("::error::Token cannot post to the page. It needs w_organization_social, and its owner must be a page admin.")
             elif response.status_code == 422 and "duplicate" in response.text.lower():
                 # Already on LinkedIn: remember it so it is not picked again
                 posted_urls.append(article_url or article_title)

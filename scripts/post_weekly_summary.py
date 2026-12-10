@@ -79,11 +79,9 @@ Do not add other bracketed titles.
     print("=" * 60)
     
     # Post to LinkedIn
-    author_key = "LINKEDIN_AUTHOR_URN"
-    target_urn = os.getenv(author_key)
-    print(f"\n🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
+    print("\n🚀 Posting to LinkedIn company page...")
     
-    response, final_author = post_to_linkedin(full_post_content, author_urn=target_urn)
+    response, final_author = post_to_linkedin(full_post_content)
     
     if response and response.status_code == 201:
         post_id = response.json().get('id')
