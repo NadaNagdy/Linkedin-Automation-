@@ -3,6 +3,9 @@ from bs4 import BeautifulSoup
 import logging
 from datetime import datetime
 import random
+import re
+
+from content_filter import is_health, is_health_opportunity, is_official_event
 
 # Set up logging
 logging.basicConfig(
@@ -21,7 +24,7 @@ def get_headers():
         'User-Agent': random.choice(user_agents),
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
-        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Encoding': 'gzip, deflate',
         'Referer': 'https://www.google.com/'
     }
 
@@ -66,18 +69,20 @@ def scrape_wuzzuf_jobs(query="medical", category="Job"):
                 title = title_elem.text.strip()
                 company = company_elem.text.strip().rstrip(' -') if company_elem else "N/A"
                 
-                # Strict health check to avoid off-topic jobs like accounting clerk
-                if not is_health_related(title, company):
-                    continue
-
                 link = title_elem['href']
                 location = location_elem.text.strip() if location_elem else "N/A"
+
+                # Health work only, and only where she can take it: Egypt, remote
+                # or the region. Drops HR, accounting, legal, design and the other
+                # roles these sites return for a health search.
+                if not is_health_opportunity(title, company, location):
+                    continue
                 date_posted = date_elem.text.strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
 
                 full_link = link if link.startswith('http') else f"https://wuzzuf.net{link}"
                 
                 # Check for freshness (today, hours, days ago, or this month)
-                is_fresh = any(x in date_posted.lower() for x in ["now", "hour", "today", "minute", "day", "days", datetime.now().strftime("%Y-%m"), datetime.now().strftime("%b").lower()])
+                is_fresh = any(x in date_posted.lower() for x in ["now", "hour", "today", "minute", "day", "days", "2026-10", "oct"])
                 
                 jobs.append({
                     'title': f"[{category}] {title}", 
@@ -89,7 +94,7 @@ def scrape_wuzzuf_jobs(query="medical", category="Job"):
                     'is_fresh': is_fresh
                 })
                 
-        logging.info(f"Scraped {len(jobs)} {category} from Wuzzuf")
+        logging.info(f"Scraped {len(jobs)} {category} from Wuzzuf (after health and Egypt/remote filter)")
         return jobs
     except Exception as e:
         logging.error(f"Error scraping Wuzzuf ({category}): {str(e)}")
@@ -123,9 +128,13 @@ def scrape_reliefweb_jobs(query="health", category="Job"):
                     location = location_elem.text.strip() if location_elem else ("Egypt" if "country=82" in url else "Remote")
                     if "telework=1" in url and "remote" not in location.lower():
                         location = f"{location} (Remote)" if location != "N/A" else "Remote"
+
+                    # Same rule as Wuzzuf: health field, Egypt or remote only.
+                    if not is_health_opportunity(title, company, location):
+                        continue
                     date_posted = date_elem.text.strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
 
-                    is_fresh = any(x in date_posted.lower() for x in [datetime.now().strftime("%b").lower(), str(datetime.now().year), "now", "today", "hour", "day"])
+                    is_fresh = any(x in date_posted.lower() for x in ["oct", "2026", "now", "today", "hour", "day"])
 
                     jobs.append({
                         'title': f"[{category}] {title}", 
@@ -139,7 +148,7 @@ def scrape_reliefweb_jobs(query="health", category="Job"):
         except Exception as e:
             logging.error(f"Error scraping ReliefWeb ({category}): {str(e)}")
     
-    logging.info(f"Scraped {len(jobs)} {category} from ReliefWeb")
+    logging.info(f"Scraped {len(jobs)} {category} from ReliefWeb (after health and Egypt/remote filter)")
     return jobs
 
 def scrape_scholarships(query="medical"):
@@ -162,7 +171,12 @@ def scrape_scholarships(query="medical"):
                 title = title_elem.text.strip()
                 link = title_elem['href']
                 date_posted = date_elem.text.strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
-                
+
+                # Health and medical fields only. Drops business administration,
+                # MBA, law and the other awards this site returns for "medical".
+                if not is_health(title):
+                    continue
+
                 scholarships.append({
                     'title': f"[Scholarship] {title}",
                     'company': "ScholarshipsAds", 
@@ -173,7 +187,7 @@ def scrape_scholarships(query="medical"):
                     'is_fresh': True
                 })
                 
-        logging.info(f"Scraped {len(scholarships)} scholarships from ScholarshipsAds")
+        logging.info(f"Scraped {len(scholarships)} scholarships from ScholarshipsAds (health fields only)")
         return scholarships
     except Exception as e:
         logging.error(f"Error scraping ScholarshipsAds: {str(e)}")
@@ -229,121 +243,80 @@ def scrape_internships(query="medical internship"):
     return internships
 
 def scrape_medical_conferences():
-    """Scrapes medical conferences from multiple sources (AllConferenceAlert Egypt & Global, and WHO)."""
+    """Verifiable health events from official organisers only.
+
+    The paid listings aggregator is gone: it produced events nobody could check,
+    and the post told her audience to register for them. WHO's own calendar is
+    the source now, and an event only posts when it comes from an official
+    domain.
+    """
     conferences = []
     headers = get_headers()
-    
-    # 1. Egypt Medical, Health & Nursing Conferences (AllConferenceAlert)
-    egypt_urls = [
-        "https://www.allconferencealert.com/egypt/health-and-medicine.html",
-        "https://www.allconferencealert.com/egypt/nursing.html"
-    ]
-    for url_egypt in egypt_urls:
-        try:
-            print(f"Scraping Egypt Conferences: {url_egypt}")
-            res_egypt = requests.get(url_egypt, headers=headers, timeout=15)
-            if res_egypt.status_code == 200:
-                soup = BeautifulSoup(res_egypt.text, 'html.parser')
-                for it in soup.find_all('div', class_='cp-item-main'):
-                    a = it.find('a', href=True)
-                    if not a: continue
-                    link = a['href']
-                    if any(c['link'] == link for c in conferences):
-                        continue
-                    title = a.text.strip()
-                    lines = [l.strip() for l in it.get_text('\n', strip=True).split('\n') if l.strip()]
-                    city = "Egypt"
-                    organizer = "Medical & Nursing Conference Committee"
-                    dates = ""
-                    for l in lines[1:]:
-                        if any(c in l.lower() for c in ['cairo', 'giza', 'alexandria', 'elmohndseen', 'sharm', 'hurghada', 'luxor', 'mansoura', 'tanta']):
-                            city = f"{l}, Egypt"
-                        elif any(m in l.lower() for m in ['nov', 'dec', 'jan', 'feb', 'mar', '2026', '2027']):
-                            dates = l
-                        elif len(l) > 3 and not l.startswith('·') and l != lines[1]:
-                            organizer = l
-                    conferences.append({
-                        'title': f"[Conference] {title}",
-                        'company': organizer,
-                        'location': f"{city} ({dates})" if dates else city,
-                        'link': link,
-                        'date_posted': datetime.now().strftime("%Y-%m-%d"),
-                        'source': 'ConferenceAlerts',
-                        'is_fresh': True
-                    })
-        except Exception as e:
-            logging.error(f"Error scraping Egypt conferences from {url_egypt}: {str(e)}")
-    logging.info(f"Scraped {len(conferences)} Egypt conferences from AllConferenceAlert")
 
-    # 2. International Health, Medicine & Nursing Conferences (AllConferenceAlert)
-    global_urls = [
-        "https://www.allconferencealert.com/health-and-medicine.html",
-        "https://www.allconferencealert.com/nursing.html"
-    ]
-    for url_global in global_urls:
-        try:
-            print(f"Scraping Global Conferences: {url_global}")
-            res_global = requests.get(url_global, headers=headers, timeout=15)
-            if res_global.status_code == 200:
-                soup_g = BeautifulSoup(res_global.text, 'html.parser')
-                for a in soup_g.find_all('a', href=True):
-                    if '/conference/' in a['href'] and len(a.text.strip()) > 15:
-                        link = a['href']
-                        if any(c['link'] == link for c in conferences):
-                            continue
-                        parent = a.find_parent('tr') or a.find_parent('div')
-                        text = parent.get_text(' | ', strip=True) if parent else a.text.strip()
-                        parts = [p.strip() for p in text.split('|') if p.strip()]
-                        location = "International / Virtual"
-                        organizer = "International Health & Nursing Forum"
-                        for p in parts[1:]:
-                            if any(c in p for c in [', USA', ', UK', ', Germany', ', France', ', Canada', ', Australia', ', UAE', ', Poland', ', Spain']):
-                                location = p
-                            elif len(p) > 3 and not any(m in p.lower() for m in ['nov', 'dec', '2026']):
-                                organizer = p
-                        conferences.append({
-                            'title': f"[Conference] {a.text.strip()}",
-                            'company': organizer,
-                            'location': location,
-                            'link': link,
-                            'date_posted': datetime.now().strftime("%Y-%m-%d"),
-                            'source': 'ConferenceAlerts',
-                            'is_fresh': True
-                        })
-        except Exception as e:
-            logging.error(f"Error scraping global conferences from {url_global}: {str(e)}")
+    # What a clinician would actually attend, and internal meetings that are not.
+    audience_re = re.compile(
+        r"webinar|forum|conference|summit|symposium|workshop|launch|guideline|"
+        r"training|course|masterclass|roundtable|dialogue|briefing|day",
+        re.IGNORECASE,
+    )
+    internal_re = re.compile(
+        r"expert committee|advisory group|working group|consultation|"
+        r"inn consultation|drug statistics|governance|executive board|"
+        r"regional committee|steering",
+        re.IGNORECASE,
+    )
 
-    # 3. WHO Events & Global Consultations
     url_who = "https://www.who.int/news-room/events"
-    print(f"Scraping WHO Events (Conferences): {url_who}")
+    print(f"Scraping WHO Events: {url_who}")
     for attempt in range(2):
         try:
             response = requests.get(url_who, headers=headers, timeout=25)
             response.raise_for_status()
             soup = BeautifulSoup(response.content, 'html.parser')
-            
+
             for a in soup.find_all('a', href=True):
                 href = a['href']
-                if '/news-room/events/detail/' in href:
-                    title = a.text.strip().replace('\n', ' ')
-                    import re
-                    title = re.sub(' +', ' ', title)
-                    if len(title) > 10 and not any(c['link'].endswith(href) for c in conferences):
-                        full_link = href if href.startswith('http') else f"https://www.who.int{href}"
-                        conferences.append({
-                            'title': f"[Conference] {title}",
-                            'company': "World Health Organization (WHO)",
-                            'location': "Global/Virtual",
-                            'link': full_link,
-                            'date_posted': datetime.now().strftime("%Y-%m-%d"),
-                            'source': 'WHO',
-                            'is_fresh': True
-                        })
+                if '/news-room/events/detail/' not in href:
+                    continue
+                title = re.sub(' +', ' ', a.text.strip().replace('\n', ' '))
+                # the listing appends the date and place to the title
+                title = re.split(r'\s+\d{1,2}\s+[A-Z][a-z]+\s+20\d\d', title)[0].strip()
+                if len(title) <= 10:
+                    continue
+                full_link = href if href.startswith('http') else f"https://www.who.int{href}"
+                if not is_official_event(full_link):
+                    continue
+                # skip anything already past, the calendar keeps old listings up
+                date_match = re.search(r'/detail/(\d{4})/(\d{2})/(\d{2})/', full_link)
+                if date_match:
+                    event_date = datetime(int(date_match.group(1)), int(date_match.group(2)), int(date_match.group(3)))
+                    if event_date.date() < datetime.now().date():
+                        continue
+                if any(c['link'] == full_link for c in conferences):
+                    continue
+                conferences.append({
+                    'title': f"[Conference] {title}",
+                    'company': "World Health Organization (WHO)",
+                    'location': "Global/Virtual",
+                    'link': full_link,
+                    'date_posted': datetime.now().strftime("%Y-%m-%d"),
+                    'source': 'WHO',
+                    'is_fresh': True
+                })
             break
         except Exception as e:
             logging.warning(f"Attempt {attempt + 1} failed scraping WHO Events: {str(e)}")
 
-    logging.info(f"Total medical conferences scraped across all sources: {len(conferences)}")
+    # Prefer the ones a health professional would attend; keep the rest only if
+    # nothing better exists, and never an internal committee meeting.
+    audience = [c for c in conferences
+                if audience_re.search(c['title']) and not internal_re.search(c['title'])]
+    if audience:
+        conferences = audience
+    else:
+        conferences = [c for c in conferences if not internal_re.search(c['title'])]
+
+    logging.info(f"Verified health events scraped: {len(conferences)}")
     return conferences
 
 def scrape_opportunities(queries=None):
