@@ -1,28 +1,48 @@
 import requests
 import os
-import re
 from dotenv import load_dotenv
+
+from linkedin_auth import get_access_token
 
 load_dotenv(override=True)
 
-# Posts go to this company page only, never to a personal profile
-PAGE_URN = "urn:li:organization:111716442"
+_TOKEN_CACHE = {"value": None}
 
-def get_page_urn():
-    urn = (os.getenv("LINKEDIN_ORG_URN") or "").strip() or PAGE_URN
-    if urn.isdigit():
-        urn = f"urn:li:organization:{urn}"
-    return urn if re.fullmatch(r"urn:li:organization:\d+", urn) else None
 
-def post_to_linkedin(content):
-    access_token = (os.getenv("LINKEDIN_TOKEN") or "").strip()
+def _token():
+    """One token per run, minted from the refresh token when possible."""
+    if _TOKEN_CACHE["value"] is None:
+        _TOKEN_CACHE["value"] = get_access_token()
+    return _TOKEN_CACHE["value"]
+
+def post_to_linkedin(content, author_urn=None):
+    access_token = _token()
+    default_person_urn = os.getenv("LINKEDIN_PERSON_URN")
+    if default_person_urn: default_person_urn = default_person_urn.strip()
+    
     if not access_token:
         print("❌ نقص في البيانات: LINKEDIN_TOKEN غير موجود")
         return None, None
 
-    final_author = get_page_urn()
-    if not final_author:
-        print("❌ LINKEDIN_ORG_URN لازم يكون urn:li:organization:ID. لم يتم النشر.")
+    print(f"🔑 Token in poster: {len(access_token)} chars")
+
+    # Determine the author URN
+    if author_urn:
+        author_urn = author_urn.strip()
+        # If the user provided a full URN (e.g. urn:li:organization:123), use it.
+        # If they provided just an ID, we might need to know if it's person or organization.
+        # For simplicity, let's assume if it doesn't start with 'urn:', we default to person? 
+        # No, better to force full URN or handle logic outside. 
+        # But to be safe for existing calls:
+        if not author_urn.startswith("urn:"):
+             # Fallback or assume person? Let's check if it's the person URN from env
+             final_author = f"urn:li:person:{author_urn}"
+        else:
+             final_author = author_urn
+    elif default_person_urn:
+        final_author = f"urn:li:person:{default_person_urn}"
+    else:
+        print("❌ نقص في البيانات: LINKEDIN_PERSON_URN أو author_urn غير موجود")
         return None, None
 
     print(f"🚀 Author URN: {final_author}")
@@ -57,8 +77,7 @@ def post_comment(object_urn, comment_text, author_urn):
     """
     Posts a comment on a LinkedIn share or UGC post.
     """
-    access_token = os.getenv("LINKEDIN_TOKEN")
-    if access_token: access_token = access_token.strip()
+    access_token = _token()
     if not access_token:
         print("❌ Token missing for comment.")
         return None
