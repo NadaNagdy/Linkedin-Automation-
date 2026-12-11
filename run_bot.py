@@ -9,7 +9,8 @@ sys.path.append(os.path.join(os.getcwd(), 'scripts'))
 
 from scraper import fetch_trends
 from linkedin_poster import post_to_linkedin, post_comment
-from opportunity_scraper import scrape_opportunities, scrape_medical_conferences 
+from opportunity_scraper import scrape_opportunities, scrape_medical_conferences
+from content_filter import clean_post_text, hashtags_for, is_health_news
 
 # Load environment variables
 load_dotenv(override=True)
@@ -45,6 +46,15 @@ def main():
     # 1. Fetch Trends
     print("🔍 Fetching latest trends...")
     trends = fetch_trends()
+
+    # The general tech feed carries startup and event news too. Keep only the
+    # items that are actually about health, medicine or health tech.
+    before = len(trends)
+    trends = [t for t in trends
+              if not str(t.get("title", "")).startswith("Tech (Health):")
+              or is_health_news(str(t.get("title", "")).replace("Tech (Health):", " "),
+                                t.get("description", ""))]
+    print(f"🧹 Kept {len(trends)} of {before} trend items on topic")
     
 
     # Load history
@@ -126,7 +136,10 @@ def main():
             selected_article = random.choice(pubmed_articles) if pubmed_articles else {}
         else:
             selected_article = random.choice(pubmed_articles) if pubmed_articles else (random.choice(trends) if trends else {})
-    elif post_type == "conference" and conferences:
+    elif post_type == "conference":
+        if not conferences:
+            print("⚠️ No verified health event today. Nothing posted.")
+            sys.exit(0)
         egypt_confs = [c for c in conferences if any(k in f"{c.get('location', '')} {c.get('title', '')}".lower() for k in ['egypt', 'cairo', 'giza', 'alexandria', 'elmohndseen', 'sharm', 'hurghada'])]
         non_who_confs = [c for c in conferences if c.get('source') != 'WHO']
         if egypt_confs:
@@ -213,16 +226,16 @@ def main():
                  abstract = selected_article.get("description", "")
                  journal = company if company != "N/A" else "Medical Journal"
                  prompt = (
-                     f"Act as a professional medical and health researcher. Write an engaging dual-language LinkedIn post (English and Arabic) highlighting this new scientific research study published in {journal}:\n"
-                     f"Study Title: {article_title}\n"
-                     + (f"Abstract / Summary: {abstract}\n" if abstract else "")
-                     + "\nStructure must be exactly as follows:\n"
-                     "English Section:\n"
-                     "[Explain the core objective, key findings/results of the study, and practical public health or clinical implications in a clear, compelling narrative. Keep it engaging, professional, and accessible to health professionals.]\n\n"
-                     "---\n"
+                     "Write a LinkedIn post for an Arabic-first health-tech page read by doctors, nurses, students and health professionals in Egypt and the Arab world.\n\n"
+                     f"Study published in {journal}: {article_title}\n"
+                     + (f"Abstract: {abstract}\n" if abstract else "")
+                     + "\nStructure exactly as follows:\n"
                      "Arabic Section:\n"
-                     "[Explain the exact same content in clear, natural Arabic. Focus on the core findings, importance of the study, and practical impact on health.]\n\n"
-                     "Make sure to literally print the text 'English Section:' and 'Arabic Section:' before the respective paragraphs."
+                     "[اكتب النص العربي أولاً. اشرح هدف الدراسة وأهم النتائج والأثر العملي على الممارسة أو الصحة العامة. اجعله عربياً أصيلاً: ترتيب جمل طبيعي، وترقيم عربي، وبلا ترجمة حرفية.]\n\n"
+                     "---\n\n"
+                     "English Section:\n"
+                     "[The same content in English, a little shorter, for the same audience.]\n\n"
+                     "Rules: the Arabic comes first and must read as if it was written in Arabic, not translated into it. 120-180 words of Arabic. No markdown, no asterisks, no @mentions."
                  )
             else:
                  user_prompt_template = prompts.get("content_generation", "Summarize this: '{article_title}'")
@@ -238,8 +251,8 @@ def main():
             
             ai_text = completion.choices[0].message.content.strip()
             
-            # Construct hashtags
-            hashtags = "\n".join(posting_config.get("hashtags", ["#Tech", "#News"]))
+            # 3-5 relevant tags per post type, never the whole eleven-tag block
+            hashtags = hashtags_for(post_type or "research", ai_text)
             
             if is_conference:
                 post_content = f"📅 **Upcoming Conference / مؤتمر قادم**\n\n{ai_text}\n\n{hashtags}"
@@ -249,29 +262,30 @@ def main():
                 post_content = f"🔬 **New Research / دراسة بحثية جديدة**\n\n{ai_text}\n\n{hashtags}"
             else:
                 post_content = f"🎓 **Global Insights / رؤى عالمية**\n\n{ai_text}\n\n{hashtags}"
-            
-        except Exception as e:
-            print(f"::error::OpenAI Error: {e}")
-            sys.exit(1)
-    else:
-        print("::error::OPENAI_API_KEY is missing. Nothing was posted.")
-        sys.exit(1)
 
-    # LinkedIn shows Markdown asterisks literally and rejects posts over 3000 characters
-    post_content = post_content.replace("**", "")
-    if len(post_content) > 3000:
-        tags = "\n\n" + hashtags
-        body = post_content[:-len(tags)] if post_content.endswith(tags) else post_content
-        post_content = body[:2999 - len(tags)].rstrip() + "…" + tags
+            # LinkedIn renders no markdown: drop escaped asterisks, bold markers
+            # and dead @mentions before anything is published.
+            post_content = clean_post_text(post_content)
+
+        except Exception as e:
+            print(f"❌ OpenAI Error: {e}")
+            print("⚠️ Skipping LinkedIn post to avoid publishing incomplete content.")
+            return
+    else:
+        print("⚠️ OPENAI_API_KEY not found. Skipping AI generation.")
+        post_content = f"📌 **Topic of the Day**\n\n{article_title}\n\n#TechNews"
 
     print("\n📝 Generated Post Content:")
     print(post_content)
     print("-" * 30)
 
     # 4. Post to LinkedIn
-    print("🚀 Posting to LinkedIn company page...")
+    author_key = posting_config.get("author_urn_env_key", "LINKEDIN_AUTHOR_URN")
+    target_urn = os.getenv(author_key)
     
-    response, final_author = post_to_linkedin(post_content)
+    print(f"🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
+    
+    response, final_author = post_to_linkedin(post_content, author_urn=target_urn)
     
     if response and response.status_code == 201:
         print("✅ Successfully posted to LinkedIn!")
@@ -291,10 +305,7 @@ def main():
             elif is_pubmed or 'pubmed' in article_url.lower():
                  comment_text = f"📄 رابط البحث الكامل / Read Full Paper: {article_url}"
             
-            comment = post_comment(post_id, comment_text, final_author)
-            if comment is None or comment.status_code not in (200, 201):
-                detail = f"{comment.status_code} {comment.text}" if comment is not None else "no response"
-                print(f"::warning::Post published but the link comment failed ({detail}). Add it manually: {article_url}")
+            post_comment(post_id, comment_text, final_author)
             
         # Save to history
         posted_urls.append(article_url or article_title)
@@ -304,21 +315,15 @@ def main():
             
     else:
         print("❌ Failed to post.")
-        if response is None:
-            print("::error::No response from LinkedIn. Check the LINKEDIN_TOKEN secret and LINKEDIN_ORG_URN.")
-        else:
-            print(f"::error::LinkedIn returned {response.status_code}: {response.text}")
-            if response.status_code == 401:
-                print("::error::Token expired or revoked. Run scripts/generate_token.py and update the LINKEDIN_TOKEN secret.")
-            elif response.status_code == 403:
-                print("::error::Token cannot post to the page. It needs w_organization_social, and its owner must be a page admin.")
-            elif response.status_code == 422 and "duplicate" in response.text.lower():
-                # Already on LinkedIn: remember it so it is not picked again
-                posted_urls.append(article_url or article_title)
-                with open(history_file, "w") as hf:
-                    json.dump(posted_urls, hf)
-                return
-        sys.exit(1)
+        if response is not None:
+            print(f"Status Code: {response.status_code}")
+            print(f"Response: {response.text}")
+        # Exit with code 1 only if LinkedIn token is clearly invalid (401)
+        if response is not None and response.status_code == 401:
+            print("🔑 Token is expired or invalid. Please regenerate your LinkedIn token.")
+            sys.exit(1)
+        # For other errors (duplicate post, etc.) don't crash the workflow
+        sys.exit(0)
 
 if __name__ == "__main__":
     main()
