@@ -282,6 +282,11 @@ def main():
     # 4. Post to LinkedIn
     author_key = posting_config.get("author_urn_env_key", "LINKEDIN_AUTHOR_URN")
     target_urn = os.getenv(author_key)
+
+    # A missing author URN used to exit 0 with a green workflow and no post.
+    if not target_urn:
+        print(f"::error::No author URN: {author_key} is empty. Nothing was posted.")
+        sys.exit(1)
     
     print(f"🚀 Posting to LinkedIn ({target_urn if target_urn else 'Default Profile'})...")
     
