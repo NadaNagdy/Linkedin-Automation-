@@ -1,8 +1,9 @@
-name: Auto-Post Research
+name: Auto-Post Morning (research)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '11 7 * * *'
+    # 08:30 Cairo
+    - cron: '30 6 * * *'
 
 permissions:
   contents: write
@@ -34,8 +35,8 @@ jobs:
           LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
           LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
         run: |
-          echo "Running research post..."
-          python run_bot.py --type=research
+          echo "Running the morning research post..."
+          python run_bot.py --slot=morning
       
       - name: Commit history.json
         run: |
