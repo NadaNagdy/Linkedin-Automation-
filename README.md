@@ -7,6 +7,23 @@ A Python-based automation tool to scrape trending health/tech news and post them
 - **Poster**: Automates posting content to your LinkedIn profile.
 - **OAuth Helper**: Built-in script to generate LinkedIn Access Tokens.
 
+## What posts, and when
+
+Two posts a day, from two scheduled workflows:
+
+| Slot | Time in Cairo | Cron (UTC) | What it posts |
+|------|---------------|------------|---------------|
+| morning | 08:30 | `30 6 * * *` | Global research from PubMed |
+| evening | 17:30 | `30 15 * * *` | An opportunity, alternating by day with conference coverage |
+
+The tool and conference workflows have no schedule. Run them from the Actions tab when you want them.
+
+**Research posts** open with one short line in the page's own voice, saying what the finding means for practice in Egypt and the Gulf, then a short Arabic body and a shorter English one. The old "Arabic Section / English Section" labels are gone.
+
+**Opportunity posts** favour what an Egyptian can actually apply to: Egypt-based first, then remote or regional, then anything that says it is open to all nationalities.
+
+Every post is still filtered to health and health-tech only, and anything already posted is skipped by checking `history.json`.
+
 ## Setup
 
 1. **Clone the repository**:
@@ -65,7 +82,10 @@ The main script that orchestrates the entire flow:
 3.  Posts to LinkedIn using `linkedin_poster.py`.
 
 ```bash
-python3 run_bot.py
+python3 run_bot.py --slot=morning     # the global research post
+python3 run_bot.py --slot=evening     # opportunity, or conference on alternate days
+python3 run_bot.py --type=conference  # any type, manually
+python3 run_bot.py --type=opportunity
 ```
 *To post to a Company Page automatically, set `LINKEDIN_AUTHOR_URN` in your environment or GitHub Secrets.*
-
+The scheduled workflows set it to the HealthTech News page directly, so no secret is needed for the page id.
