@@ -1,8 +1,6 @@
-name: Auto-Post Conference
+name: Auto-Post Conference (manual only)
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '30 16 * * *'
 
 permissions:
   contents: write
@@ -34,7 +32,7 @@ jobs:
           LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
           LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
         run: |
-          echo "Running conference post..."
+          echo "Running conference post (manual dispatch)..."
           python run_bot.py --type=conference
       
       - name: Commit history.json
