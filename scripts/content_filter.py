@@ -87,6 +87,42 @@ REGION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Egypt, as a place to work: used to rank what she can actually apply to.
+EGYPT_RE = re.compile(
+    r"egypt|cairo|giza|alexandria|mansoura|assiut|asyut|tanta|luxor|aswan|"
+    r"ismailia|port said|suez|monufya|menoufia|sharqia|dakahlia|"
+    r"6th of october|new cairo|sheikh zayed|nasr city",
+    re.IGNORECASE,
+)
+
+REMOTE_RE = re.compile(
+    r"remote|telework|work from home|wfh|virtual|online|anywhere",
+    re.IGNORECASE,
+)
+
+# The wider region she works in, when the post is not Egypt-based.
+REGION_WIDE_RE = re.compile(
+    r"mena|middle east|north africa|gulf|saudi|uae|emirates|qatar|kuwait|"
+    r"bahrain|oman|jordan|lebanon|morocco|tunisia|algeria|iraq|sudan|libya|africa",
+    re.IGNORECASE,
+)
+
+# Awards and posts that say out loud that anyone may apply.
+GLOBAL_OPEN_RE = re.compile(
+    r"all nationalit|any nationalit|international (?:students|applicants|candidates)|"
+    r"developing countr|open worldwide|global programme|global program",
+    re.IGNORECASE,
+)
+
+# Restricted to another country's citizens: still posted, but last.
+OTHER_NATIONALS_RE = re.compile(
+    r"(?:only|exclusively)\s+(?:for\s+)?(?:us|u\.s\.|british|uk|canadian|australian|"
+    r"nigerian|indian|pakistani)\s+(?:citizens|nationals)|"
+    r"(?:citizens|nationals)\s+of\s+(?:the\s+)?(?:united states|uk|united kingdom|"
+    r"canada|australia|nigeria|india|pakistan)",
+    re.IGNORECASE,
+)
+
 # Official organiser domains for events. Anything else is not posted.
 OFFICIAL_EVENT_DOMAINS = (
     "who.int",
@@ -124,6 +160,25 @@ def is_health_opportunity(title, company="", location=""):
 def is_health_news(title, summary=""):
     """Health/health-tech news item, used to keep general tech feeds on topic."""
     return is_health(f"{title} {summary}")
+
+
+def eligibility_score(item):
+    """How likely an Egyptian can actually apply: 3 best, 0 last.
+
+    Egypt-based first, then remote or regional, then anything that says it is
+    open to all nationalities. A posting limited to another country's citizens
+    is still allowed, but it goes to the back of the queue.
+    """
+    blob = " ".join(str(item.get(k, "")) for k in ("title", "company", "location"))
+    if OTHER_NATIONALS_RE.search(blob):
+        return 0
+    if EGYPT_RE.search(blob):
+        return 3
+    if REMOTE_RE.search(blob) or REGION_WIDE_RE.search(blob):
+        return 2
+    if GLOBAL_OPEN_RE.search(blob):
+        return 1
+    return 0
 
 
 def is_official_event(url):
