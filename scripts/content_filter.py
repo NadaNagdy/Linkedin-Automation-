@@ -230,6 +230,7 @@ def clean_post_text(text):
 
 HASHTAGS = {
     "research": "#HealthTech #MedicalResearch #PublicHealth",
+    "healthtech": "#HealthTech #DigitalHealth #PublicHealth",
     "tool": "#ResearchTools #HealthTech #MedicalResearch",
     "opportunity": "#HealthJobs #Egypt #PublicHealth",
     "conference": "#HealthTech #GlobalHealth #MedicalEducation",
