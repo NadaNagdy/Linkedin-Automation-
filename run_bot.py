@@ -16,19 +16,25 @@ from content_filter import clean_post_text, hashtags_for, is_health_news, eligib
 # Load environment variables
 load_dotenv(override=True)
 
-# Two scheduled slots, two posts a day.
+# Two scheduled slots, two posts a day, and everything stays automatic.
 #
-# morning: the global research post. This is the part of the page she likes and
-#          what its About promises, so it keeps its own daily slot.
-# evening: the post that is useful to her audience, alternating between
-#          opportunities and conference coverage so neither needs a daily slot
-#          of its own and the page never goes back to four or five posts a day.
+# Each slot alternates between two kinds of content on a day-on, day-off cycle,
+# so all four pillars of the page (research, health tech, careers, conferences)
+# keep appearing without a workflow of their own:
+#
+#   even day  08:30 Cairo  research      17:30 Cairo  opportunity
+#   odd day   08:30 Cairo  health tech   17:30 Cairo  conference
+#
+# Every kind therefore posts three or four times a week, and the page never
+# goes back to the four or five posts a day it was making before.
 SLOT_TYPES = {
-    "morning": ["research"],
+    "morning": ["research", "healthtech"],
     "evening": ["opportunity", "conference"],
 }
 
 EGYPT_CONF_RE = ("egypt", "cairo", "giza", "alexandria", "elmohndseen", "sharm", "hurghada")
+
+VOICE_KINDS = ("research", "healthtech")
 
 
 def load_config():
@@ -57,12 +63,48 @@ def is_unposted(item, posted_urls):
     return url not in posted_urls
 
 
+def is_pubmed_item(item):
+    return ("pubmed" in str(item.get("source", "")).lower()
+            or "pubmed" in str(item.get("title", "")).lower())
+
+
+def build_pools(trends, opportunities, conferences, config, posted_urls):
+    """Everything available to post, grouped by the kind of post it becomes."""
+    pubmed = [t for t in trends if is_pubmed_item(t)]
+    health_news = [t for t in trends if not is_pubmed_item(t)]
+
+    tools = [
+        {"title": t.get("name", ""), "source": "Tool",
+         "company": t.get("description", ""), "url": ""}
+        for t in config.get("research_tools", [])
+        if t.get("name") not in posted_urls
+    ]
+
+    return {
+        "research": [t for t in pubmed if is_unposted(t, posted_urls)],
+        "healthtech": [t for t in health_news if is_unposted(t, posted_urls)],
+        "tool": tools,
+        "opportunity": [o for o in opportunities if is_unposted(o, posted_urls)],
+        "conference": [c for c in conferences if is_unposted(c, posted_urls)],
+    }
+
+
+def available(pools, post_type):
+    """True when this kind has something to post.
+
+    Health-tech falls back to a research tool when no fresh news came in, so the
+    slot still posts rather than silently skipping a day.
+    """
+    if post_type == "healthtech":
+        return bool(pools.get("healthtech") or pools.get("tool"))
+    return bool(pools.get(post_type))
+
+
 def pick_post_type(requested_type, slot, pools, today=None):
     """Decide which kind of post this run makes.
 
-    An explicit --type always wins, so a manual workflow dispatch can post any
-    type. A slot picks from its own list, trying each candidate in turn and
-    falling back to the next one when a pool is empty.
+    An explicit --type always wins. A slot alternates between its two kinds by
+    calendar day, and falls back to the other one when the first has nothing new.
     """
     if requested_type:
         return requested_type
@@ -73,41 +115,32 @@ def pick_post_type(requested_type, slot, pools, today=None):
     if not types:
         return None
 
-    if slot == "evening" and len(types) > 1:
-        # Alternate by calendar day so conference coverage keeps appearing
-        # without being posted every single day.
+    if len(types) > 1:
         day = (today or datetime.now()).day
         start = day % len(types)
         types = types[start:] + types[:start]
 
     for candidate in types:
-        if pools.get(candidate):
+        if available(pools, candidate):
             return candidate
     return types[0]
 
 
 def select_for_type(post_type, pools, config, posted_urls, today=None):
-    """Pick the one item to post for this type. Empty dict means nothing fresh."""
+    """Pick the one item to post for this kind. Empty dict means nothing fresh."""
+    if post_type == "healthtech":
+        news = pools.get("healthtech", [])
+        if news:
+            return random.choice(news)
+        tools = pools.get("tool", [])
+        return random.choice(tools) if tools else {}
+
     if post_type == "tool":
-        all_tools = config.get("research_tools", [])
-        unposted = [t for t in all_tools if t.get("name") not in posted_urls]
-        available = unposted if unposted else all_tools
-        if not available:
-            return {}
-        tool = random.choice(available)
-        return {
-            "title": tool["name"],
-            "source": "Tool",
-            "company": tool.get("description", ""),
-            "url": "",
-        }
+        tools = pools.get("tool", [])
+        return random.choice(tools) if tools else {}
 
     if post_type in ("research", "pubmed"):
-        pubmed = [
-            t for t in pools.get("research", [])
-            if "pubmed" in t.get("source", "").lower() or "pubmed" in t.get("title", "").lower()
-        ]
-        pool = pubmed if (post_type == "pubmed" or pubmed) else pools.get("research", [])
+        pool = pools.get("research", [])
         return random.choice(pool) if pool else {}
 
     if post_type == "opportunity":
@@ -140,35 +173,63 @@ def select_for_type(post_type, pools, config, posted_urls, today=None):
     return random.choice(everything) if everything else {}
 
 
-def build_research_prompt(item, prompts):
-    """Research prompt: a short line in her voice, then the body.
+def kind_for(item, post_type):
+    """What kind of post this item actually is, which decides format and tags."""
+    title = str(item.get("title", ""))
+    url = str(item.get("link") or item.get("url") or "")
+    source = item.get("source", "")
 
-    The voice line is the change that makes the post read like a person who
-    works in the field rather than a translated abstract: it says what the
-    finding means for practice in Egypt and the Gulf before the summary.
+    if source == "Tool":
+        return "tool"
+    if "[Conference]" in title or source in ("WHO", "ConferenceAlerts"):
+        return "conference"
+    if (source in ("Wuzzuf", "ReliefWeb", "ScholarshipsAds", "Internships")
+            or any(k in title.lower() for k in ("job", "internship", "scholarship"))):
+        return "opportunity"
+    if source == "PubMed" or "pubmed" in url.lower() or "Research (PubMed)" in title:
+        return "research"
+    return post_type if post_type in SLOT_TYPES["morning"] + SLOT_TYPES["evening"] else "healthtech"
+
+
+def build_voice_prompt(item, prompts, kind):
+    """Prompt for a post that opens with a line in the page's voice.
+
+    Research and health-tech share one shape: the short line, a short Arabic
+    body, a shorter English one. The line is what makes the post read like a
+    person who works in the field rather than a translated abstract.
     """
-    abstract = item.get("description", "")
-    journal = item.get("company")
-    if not journal or journal == "N/A":
-        journal = "Medical Journal"
+    title = item.get("title", "")
+    summary = item.get("description", "") or item.get("company", "")
 
-    template = prompts.get("research_generation")
-    if template:
-        return (template
-                .replace("{journal}", journal)
-                .replace("{article_title}", item.get("title", ""))
-                .replace("{abstract}", abstract or ""))
+    if kind == "research":
+        journal = item.get("company")
+        if not journal or journal == "N/A":
+            journal = "Medical Journal"
+        template = prompts.get("research_generation")
+        if template:
+            return (template
+                    .replace("{journal}", journal)
+                    .replace("{article_title}", title)
+                    .replace("{abstract}", summary or ""))
+        subject = f"Study published in {journal}: {title}"
+    else:
+        template = prompts.get("healthtech_generation")
+        if template:
+            return (template
+                    .replace("{source}", str(item.get("source", "Health tech")))
+                    .replace("{article_title}", title)
+                    .replace("{summary}", summary or ""))
+        subject = f"Health-tech story: {title}"
 
-    # Fallback if config.json is missing the prompt.
     return (
         "Write a LinkedIn post for an Arabic-first health-tech page read by doctors, nurses "
         "and pharmacists in Egypt and the Gulf.\n\n"
-        f"Study published in {journal}: {item.get('title', '')}\n"
-        + (f"Abstract: {abstract}\n" if abstract else "")
+        f"{subject}\n"
+        + (f"Details: {summary}\n" if summary else "")
         + "\nPrint three blocks separated by a line containing only ---\n"
-        "Block 1: one sentence of Egyptian Arabic, first person, under 20 words, on what this means "
-        "for practice in Egypt and the Gulf.\n"
-        "Block 2: 70-110 words of Arabic on the study and its practical impact.\n"
+        "Block 1: one sentence of Egyptian Arabic, first person, under 20 words, on what this "
+        "means for practice in Egypt and the Gulf.\n"
+        "Block 2: 70-110 words of Arabic on what happened and why it matters.\n"
         "Block 3: 2-3 sentences of English, shorter.\n"
         "No markdown, no asterisks, no @mentions, at most one emoji."
     )
@@ -191,9 +252,9 @@ def split_voice_blocks(text):
     return "", text.strip()
 
 
-def assemble_post(post_type, ai_text, hashtags, is_research):
-    """Build the final text. Research posts lead with the voice line."""
-    if is_research:
+def assemble_post(kind, ai_text, hashtags):
+    """Build the final text. Research and health-tech lead with the voice line."""
+    if kind in VOICE_KINDS:
         voice, body = split_voice_blocks(ai_text)
         if voice:
             return f"{voice}\n\n{body}\n\n{hashtags}"
@@ -203,7 +264,7 @@ def assemble_post(post_type, ai_text, hashtags, is_research):
         "conference": "📅 Upcoming Conference / مؤتمر قادم",
         "opportunity": "🚀 New Opportunity / فرصة جديدة",
         "tool": "🎓 Global Insights / رؤى عالمية",
-    }.get(post_type, "🔬 New Research / دراسة بحثية جديدة")
+    }.get(kind, "🔬 New Research / دراسة بحثية جديدة")
     return f"{header}\n\n{ai_text.strip()}\n\n{hashtags}"
 
 
@@ -258,12 +319,7 @@ def main():
     opportunities = scrape_opportunities(queries=search_queries)
     conferences = scrape_medical_conferences()
 
-    pools = {
-        "research": [t for t in trends if is_unposted(t, posted_urls)],
-        "opportunity": [o for o in opportunities if is_unposted(o, posted_urls)],
-        "conference": [c for c in conferences if is_unposted(c, posted_urls)],
-        "tool": [t for t in config.get("research_tools", []) if t.get("name") not in posted_urls],
-    }
+    pools = build_pools(trends, opportunities, conferences, config, posted_urls)
 
     post_type = pick_post_type(requested_type, slot, pools)
     if not post_type:
@@ -281,12 +337,14 @@ def main():
         sys.exit(0)
 
     article_url = selected_article.get("link") or selected_article.get("url", "")
-
     source = selected_article.get("source", "Trend")
     company = selected_article.get("company", "N/A")
     location = selected_article.get("location", "N/A")
 
-    print(f"🎯 Selected Content: {article_title} ({source})")
+    # What this post actually is, which decides prompt, format and hashtags.
+    kind = kind_for(selected_article, post_type)
+
+    print(f"🎯 Selected Content: {article_title} ({source}) → {kind}")
     print(f"🔗 URL: {article_url}")
 
     openai_api_key = os.getenv("OPENAI_API_KEY")
@@ -300,32 +358,24 @@ def main():
 
             system_role = prompts.get("system_role", "You are a friendly, helpful colleague.")
 
-            # Determine post type
-            is_conference = '[Conference]' in article_title or source in ['WHO', 'ConferenceAlerts']
-            is_tool = source == 'Tool'
-            is_pubmed = source == 'PubMed' or 'pubmed' in article_url.lower() or 'Research (PubMed)' in article_title
-            is_opportunity = (source in ['Wuzzuf', 'ReliefWeb', 'ScholarshipsAds', 'Internships'] or \
-                             any(k in article_title.lower() for k in ['job', 'internship', 'scholarship'])) and not is_conference and not is_tool and not is_pubmed
-
-            if is_tool:
-                 user_prompt_template = prompts.get("tool_generation", "Write about this tool: {title}")
-                 prompt = user_prompt_template.replace("{title}", article_title)\
-                                              .replace("{description}", company)
-            elif is_conference:
-                 user_prompt_template = prompts.get("conference_generation", "Write a post about this conference: {title}")
-                 prompt = user_prompt_template.replace("{title}", article_title)\
-                                              .replace("{company}", company)\
-                                              .replace("{location}", location)
-            elif is_opportunity:
-                 user_prompt_template = prompts.get("opportunity_generation", "Write a post about this opportunity: {title}")
-                 prompt = user_prompt_template.replace("{title}", article_title)\
-                                              .replace("{company}", company)\
-                                              .replace("{location}", location)
-            elif is_pubmed or post_type == "research":
-                 prompt = build_research_prompt(selected_article, prompts)
+            if kind == "tool":
+                template = prompts.get("tool_generation", "Write about this tool: {title}")
+                prompt = template.replace("{title}", article_title).replace("{description}", company)
+            elif kind == "conference":
+                template = prompts.get("conference_generation", "Write a post about this conference: {title}")
+                prompt = (template.replace("{title}", article_title)
+                                  .replace("{company}", company)
+                                  .replace("{location}", location))
+            elif kind == "opportunity":
+                template = prompts.get("opportunity_generation", "Write a post about this opportunity: {title}")
+                prompt = (template.replace("{title}", article_title)
+                                  .replace("{company}", company)
+                                  .replace("{location}", location))
+            elif kind in VOICE_KINDS:
+                prompt = build_voice_prompt(selected_article, prompts, kind)
             else:
-                 user_prompt_template = prompts.get("content_generation", "Summarize this: '{article_title}'")
-                 prompt = user_prompt_template.replace("{article_title}", article_title)
+                template = prompts.get("content_generation", "Summarize this: '{article_title}'")
+                prompt = template.replace("{article_title}", article_title)
 
             completion = client.chat.completions.create(
                 model=settings.get("openai_model", "gpt-4o-mini"),
@@ -337,13 +387,10 @@ def main():
 
             ai_text = completion.choices[0].message.content.strip()
 
-            # 3-5 relevant tags per post type, never the whole eleven-tag block
-            hashtags = hashtags_for(post_type or "research", ai_text)
+            # 3-5 relevant tags per kind, never the whole eleven-tag block
+            hashtags = hashtags_for(kind, ai_text)
 
-            # Research posts lead with the line in her voice; the rest keep a
-            # light header. Nothing gets the old section labels.
-            post_content = assemble_post(post_type, ai_text, hashtags,
-                                         is_research=(is_pubmed or post_type == "research"))
+            post_content = assemble_post(kind, ai_text, hashtags)
 
             # LinkedIn renders no markdown: drop escaped asterisks, bold markers
             # and dead @mentions before anything is published.
@@ -383,13 +430,12 @@ def main():
         if article_url and final_author:
             print("💬 Adding link in comments...")
             comment_text = f"🔗 Link: {article_url}"
-             # If opportunity, emphasize applying
-            if source in ['Wuzzuf', 'ReliefWeb', 'ScholarshipsAds', 'Internships']:
-                 comment_text = f"🚀 للتقديم / Apply here: {article_url}"
-            elif is_conference or source in ['WHO', 'ConferenceAlerts']:
-                 comment_text = f"📅 للتسجيل والمشاركة / Register here: {article_url}"
-            elif is_pubmed or 'pubmed' in article_url.lower():
-                 comment_text = f"📄 رابط البحث الكامل / Read Full Paper: {article_url}"
+            if kind == "opportunity":
+                comment_text = f"🚀 للتقديم / Apply here: {article_url}"
+            elif kind == "conference":
+                comment_text = f"📅 للتسجيل والمشاركة / Register here: {article_url}"
+            elif kind == "research":
+                comment_text = f"📄 رابط البحث الكامل / Read Full Paper: {article_url}"
 
             post_comment(post_id, comment_text, final_author)
 
@@ -397,7 +443,6 @@ def main():
         posted_urls.append(article_url or article_title)
         with open(history_file, "w") as hf:
             json.dump(posted_urls, hf)
-
 
     else:
         print("❌ Failed to post.")
