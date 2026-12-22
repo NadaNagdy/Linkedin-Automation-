@@ -1,8 +1,6 @@
-name: Auto-Post Tool
+name: Auto-Post Tool (manual only)
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '23 9 * * *'
 
 permissions:
   contents: write
@@ -34,7 +32,7 @@ jobs:
           LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
           LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
         run: |
-          echo "Running tool post..."
+          echo "Running tool post (manual dispatch)..."
           python run_bot.py --type=tool
       
       - name: Commit history.json
