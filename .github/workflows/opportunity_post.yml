@@ -1,8 +1,9 @@
-name: Auto-Post Opportunity
+name: Auto-Post Evening (opportunity / conference)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '27 13 * * *'
+    # 17:30 Cairo
+    - cron: '30 15 * * *'
 
 permissions:
   contents: write
@@ -34,8 +35,8 @@ jobs:
           LINKEDIN_CLIENT_SECRET: ${{ secrets.LINKEDIN_CLIENT_SECRET }}
           LINKEDIN_REFRESH_TOKEN: ${{ secrets.LINKEDIN_REFRESH_TOKEN }}
         run: |
-          echo "Running opportunity post..."
-          python run_bot.py --type=opportunity
+          echo "Running the evening post..."
+          python run_bot.py --slot=evening
       
       - name: Commit history.json
         run: |
